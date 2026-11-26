@@ -4,6 +4,7 @@
  * @module DelegatedTaskAnalytics
  */
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -25,6 +26,7 @@ const FINAL_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 const make = Effect.gen(function* () {
+  if (localTelemetryDisabled()) return;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const analytics = yield* AnalyticsService.AnalyticsService;
   const registry = yield* ProviderRegistry.ProviderRegistry;
