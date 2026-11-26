@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
@@ -409,6 +410,28 @@ it.effect("stores nothing and fails when agent feedback is off", () =>
       expect((yield* Effect.flip(listFeedbackReports))._tag).toBe("FeedbackOffError");
     }).pipe(Effect.provide(layer));
     expect(yield* Ref.get(events)).toEqual([]);
+  }),
+);
+
+it.effect("refuses new reports and old approval cards in a local build", () =>
+  Effect.gen(function* () {
+    const { mode, events, cards, layer } = yield* harness;
+    yield* Ref.set(mode, "auto");
+    yield* Effect.gen(function* () {
+      const card = yield* show(cards, requested);
+      const feedback = yield* Feedback.FeedbackService;
+      vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+      try {
+        const submitError = yield* Effect.flip(feedback.submit(input, fromThread));
+        expect(submitError.message).toBe("Agent feedback is disabled in this build.");
+        const answerError = yield* Effect.flip(answer(card, "send"));
+        expect(answerError.reason).toBe("feedback_off");
+        expect(yield* Queue.take(cards)).toMatchObject({ feedbackStatus: "cancelled" });
+        expect(yield* Ref.get(events)).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }).pipe(Effect.provide(layer));
   }),
 );
 

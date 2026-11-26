@@ -13,6 +13,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -94,7 +95,7 @@ export const allowedBy = (
   userRequested: boolean,
   source: FeedbackSource,
 ): Effect.Effect<void, FeedbackOffError | FeedbackNotRequestedError> =>
-  mode === "off"
+  localTelemetryDisabled() || mode === "off"
     ? Effect.fail(new FeedbackOffError({}))
     : mode === "on-request" && !userRequested
       ? Effect.fail(new FeedbackNotRequestedError({ source }))
@@ -344,6 +345,11 @@ const make = Effect.gen(function* () {
             SELECT 1 AS waiting FROM orchestration_v2_projection_turn_items
             WHERE turn_item_id = ${item.id} AND status = 'waiting'`;
           if (waiting === undefined) return yield* fail("already_answered");
+          if (localTelemetryDisabled()) {
+            if (input.answer === "decline") return yield* settle("declined");
+            yield* settle("cancelled");
+            return yield* fail("feedback_off");
+          }
           // Stored before its card was settled, by a crash or a failed record: settle it now. A
           // report not known to be refused reads as sent.
           const [stored] = yield* sql<{ readonly sent: number; readonly trace: string | null }>`

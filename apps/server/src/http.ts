@@ -19,6 +19,7 @@ import {
   desktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -443,6 +444,7 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
     yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const config = yield* ServerConfig.ServerConfig;
+    if (localTelemetryDisabled()) return HttpServerResponse.empty({ status: 204 });
     const otlpTracesUrl = config.otlpTracesUrl;
     const otlpHeaders = config.otlpTracesExport.headers;
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;

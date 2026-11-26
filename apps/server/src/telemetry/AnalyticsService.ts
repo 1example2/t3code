@@ -24,6 +24,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { getTelemetryIdentity, type TelemetryOwner } from "./Identify.ts";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 
 interface BufferedAnalyticsEvent {
   readonly uuid: string;
@@ -149,6 +150,15 @@ function serverOsFromNodePlatform(platform: string): ClientOs {
 /** @public */
 /** @public */
 export const make = Effect.gen(function* () {
+  if (localTelemetryDisabled()) {
+    return AnalyticsService.of({
+      record: Effect.fnUntraced(function* () {
+        return false;
+      }),
+      flush: Effect.void,
+      recordOwners: Effect.fnUntraced(function* () {}),
+    });
+  }
   const telemetryConfig = yield* TelemetryEnvConfig;
   const hostEnvironment = yield* HostProcess.Environment;
   const awaitingShellConsent = hostEnvironment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING === "1";

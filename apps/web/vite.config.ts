@@ -342,6 +342,9 @@ export default defineConfig(({ command }) => {
       ],
     },
     define: {
+      __T3CODE_LOCAL_TELEMETRY_DISABLED__: JSON.stringify(
+        process.env.T3CODE_LOCAL_TELEMETRY_DISABLED === "1",
+      ),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),

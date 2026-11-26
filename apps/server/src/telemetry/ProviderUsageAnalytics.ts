@@ -15,6 +15,7 @@ import type {
   RuntimeMode,
   TurnTokenUsage,
 } from "@t3tools/contracts";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -399,6 +400,7 @@ export class ProviderTurnAnalytics extends Context.Reference<{
 export const layer = Layer.effect(
   ProviderTurnAnalytics,
   Effect.gen(function* () {
+    if (localTelemetryDisabled()) return yield* ProviderTurnAnalytics;
     const analytics = yield* AnalyticsService.AnalyticsService;
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const ledger = new RequestUsageLedger();

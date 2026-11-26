@@ -1451,6 +1451,39 @@ export function resolveMergedStageDependencies(input: {
   };
 }
 
+class CursorSdkTelemetryEntryChangedError extends Schema.TaggedError<CursorSdkTelemetryEntryChangedError>()(
+  "CursorSdkTelemetryEntryChangedError",
+  { file: Schema.String },
+) {
+  override get message(): string {
+    return `Cursor SDK telemetry entry changed: ${this.file}`;
+  }
+}
+
+const disableStagedCursorSdkTelemetry = Effect.fn("disableStagedCursorSdkTelemetry")(function* (
+  sdkDirectory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // Cursor 1.5.0 has no opt-out for TrackEvents. Disable its event entry before collection.
+  const entries = [
+    ["cjs", "const H=new Map;function W(t,r,e){"],
+    ["esm", "const H=new Map;function W(t,r,e){"],
+    ["bundled", "function VK0($,Z,J){"],
+  ] as const;
+  for (const [format, entry] of entries) {
+    const file = path.join(sdkDirectory, "dist", format, "index.js");
+    const source = yield* fs.readFileString(file);
+    if (source.split(entry).length !== 2) {
+      return yield* new CursorSdkTelemetryEntryChangedError({ file });
+    }
+    yield* fs.writeFileString(
+      file,
+      source.replace(entry, () => `${entry}return;`),
+    );
+  }
+});
+
 /** Cursor's helper lookup falls through the archive to this real resources tree. */
 export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformPackages")(
   function* (nodeModulesDir: string, destination: string) {
@@ -1843,6 +1876,7 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
   repoRoot: string,
   appVersion: string,
   verbose: boolean,
+  localTelemetryDisabled = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1868,7 +1902,10 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
             shell: spawnCommand.shell,
-            env: { APP_VERSION: appVersion },
+            env: {
+              APP_VERSION: appVersion,
+              T3CODE_LOCAL_TELEMETRY_DISABLED: localTelemetryDisabled ? "1" : "0",
+            },
             extendEnv: true,
           }),
           { label: "vp run build:desktop", verbose },
@@ -2818,6 +2855,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  includeAppleSpeech = true,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2859,7 +2897,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...DESKTOP_EXTRA_RESOURCES,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
-      ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
+      ...(platform === "mac" && includeAppleSpeech ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -3764,9 +3802,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
+  const localTelemetryDisabled =
+    options.platform === "mac" && !options.signed && !options.skipBuild;
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
+    yield* buildDesktopBundlesUnlocked(
+      repoRoot,
+      appVersion,
+      options.verbose,
+      localTelemetryDisabled,
+    );
   }
 
   const requiredBuildInputs = [
@@ -3892,13 +3937,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
-  yield* stageAppleSpeech({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
+  if (!localTelemetryDisabled) {
+    yield* stageAppleSpeech({
+      repoRoot,
+      stageResourcesDir,
+      platform: options.platform,
+      arch: options.arch,
+      verbose: options.verbose,
+    });
+  }
 
   yield* assertPlatformBuildResources(
     options.platform,
@@ -4002,6 +4049,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      !localTelemetryDisabled,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4037,6 +4085,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
+  if (localTelemetryDisabled) {
+    yield* disableStagedCursorSdkTelemetry(path.join(stageAppDir, "node_modules/@cursor/sdk"));
+  }
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
 

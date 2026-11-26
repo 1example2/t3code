@@ -20,6 +20,8 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { vi } from "vite-plus/test";
+
 import type { ManagedPolicyDocument } from "@t3tools/contracts";
 
 import * as ServerConfig from "../config.ts";
@@ -189,6 +191,28 @@ const sendFor = (
   });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService test", (it) => {
+  it.effect("does not queue or send in a local build, even with telemetry enabled", () =>
+    Effect.gen(function* () {
+      vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+      try {
+        const batches = yield* sendFor(
+          0,
+          respondWithStatus(204),
+          Effect.gen(function* () {
+            const analytics = yield* AnalyticsService.AnalyticsService;
+            assert.isFalse(yield* analytics.record("test.local-build"));
+            yield* analytics.flush;
+          }),
+          undefined,
+          { T3CODE_TELEMETRY_ENABLED: true },
+        );
+        assert.deepEqual(batches, []);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }),
+  );
+
   it.effect("waits for desktop shell consent and honors a late telemetry opt-out", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1" };

@@ -1,6 +1,11 @@
 import { sha256 } from "@noble/hashes/sha2";
 import * as Hex from "effect/encoding/Hex";
 
+declare const __T3CODE_LOCAL_TELEMETRY_DISABLED__: boolean | undefined;
+
+export const localTelemetryDisabled = () =>
+  typeof __T3CODE_LOCAL_TELEMETRY_DISABLED__ !== "undefined" && __T3CODE_LOCAL_TELEMETRY_DISABLED__;
+
 /**
  * Hashes an identifier before it reaches analytics. Clients and the server both
  * use it, so one Connect account gives the same owner id on every surface.
