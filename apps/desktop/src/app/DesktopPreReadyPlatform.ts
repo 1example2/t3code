@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,6 +11,7 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
@@ -18,6 +20,7 @@ import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
+import { resolveDesktopBaseDir } from "./DesktopStatePaths.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 
 export interface DesktopPreReadyCommandLineReader {
@@ -35,6 +38,67 @@ function readCommandLineSwitchValue(
 
   const value = commandLine.getSwitchValue(switchName).trim();
   return value.length > 0 ? value : null;
+}
+
+function installLocalProxy(homeDirectory: string): void {
+  const baseDir = resolveDesktopBaseDir({
+    homeDirectory,
+    joinPath: NodePath.join,
+    t3Home: Option.fromUndefinedOr(process.env.T3CODE_HOME),
+  });
+  const path = NodePath.join(baseDir, ".env");
+  let entries: NodeJS.ProcessEnv;
+  try {
+    const file = NodeFS.statSync(path);
+    if (!file.isFile() || file.size > 64 * 1024) return;
+    entries = NodeUtil.parseEnv(NodeFS.readFileSync(path, "utf8"));
+  } catch {
+    return;
+  }
+
+  const rules = [];
+  for (const [key, scheme] of [
+    ["http_proxy", "http"],
+    ["https_proxy", "https"],
+    ["all_proxy", "socks"],
+  ] as const) {
+    const value = entries[key] ?? entries[key.toUpperCase()];
+    const proxy = value && URL.parse(value);
+    if (
+      !proxy ||
+      !["http:", "https:", ...(key === "all_proxy" ? ["socks4:", "socks5:"] : [])].includes(
+        proxy.protocol,
+      ) ||
+      !/^[a-z0-9.:[\]_-]+$/i.test(proxy.hostname) ||
+      proxy.username ||
+      proxy.password ||
+      proxy.search ||
+      proxy.hash ||
+      (proxy.pathname !== "" && proxy.pathname !== "/")
+    )
+      continue;
+    const address = `${proxy.protocol}//${proxy.host}`;
+    process.env[key] = address;
+    process.env[key.toUpperCase()] = address;
+    rules.push(`${scheme}=${address}`);
+  }
+  if (rules.length === 0) return;
+
+  const bypass = new Set([
+    ...(entries.no_proxy ?? entries.NO_PROXY ?? "")
+      .split(",")
+      .map((host) => host.trim())
+      .filter((host) => /^[a-z0-9.*:[\]/_-]+$/i.test(host)),
+    "127.0.0.1",
+    "localhost",
+  ]);
+  process.env.no_proxy = process.env.NO_PROXY = [...bypass].join(",");
+  process.env.NODE_USE_ENV_PROXY = "1";
+  const commandLine = Electron.app.commandLine;
+  if (!commandLine.hasSwitch("proxy-server"))
+    commandLine.appendSwitch("proxy-server", rules.join(";"));
+  if (!commandLine.hasSwitch("proxy-bypass-list"))
+    commandLine.appendSwitch("proxy-bypass-list", [...bypass].join(";"));
 }
 
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
@@ -69,6 +133,9 @@ export const make = Effect.gen(function* () {
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const linuxDesktopEntryConfig = yield* LinuxDesktopEntryConfig;
   return yield* Effect.sync((): DesktopPreReadyElectronOptions["Service"] => {
+    if (platform === "darwin" && Electron.app.isPackaged && localTelemetryDisabled()) {
+      installLocalProxy(homeDirectory);
+    }
     const linuxPasswordStoreCommandLine =
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
