@@ -16,6 +16,7 @@ const {
   copyFileSyncMock,
   execFileSyncMock,
   readFileSyncMock,
+  statSyncMock,
   symlinkSyncMock,
 } = vi.hoisted(() => ({
   appendSwitchMock: vi.fn(),
@@ -28,6 +29,7 @@ const {
   copyFileSyncMock: vi.fn(),
   execFileSyncMock: vi.fn(),
   readFileSyncMock: vi.fn(),
+  statSyncMock: vi.fn(),
   symlinkSyncMock: vi.fn(),
 }));
 
@@ -50,6 +52,7 @@ vi.mock("electron", () => ({
 
 vi.mock("node:fs", () => ({
   readFileSync: readFileSyncMock,
+  statSync: statSyncMock,
   mkdirSync: mkdirSyncMock,
   writeFileSync: writeFileSyncMock,
   copyFileSync: copyFileSyncMock,
@@ -75,7 +78,71 @@ describe("DesktopPreReadyPlatform", () => {
     copyFileSyncMock.mockReset();
     execFileSyncMock.mockReset();
     readFileSyncMock.mockReset().mockReturnValue("{}");
+    statSyncMock.mockReset();
     symlinkSyncMock.mockReset();
+  });
+
+  it.effect.each(["valid", "missing", "invalid"])("handles %s local proxy settings", (config) => {
+    vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+    vi.stubEnv("T3CODE_HOME", "/isolated");
+    for (const key of [
+      "HTTP_PROXY",
+      "http_proxy",
+      "HTTPS_PROXY",
+      "https_proxy",
+      "ALL_PROXY",
+      "all_proxy",
+      "NO_PROXY",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+      "T3_PROXY_TEST_IGNORED",
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
+    statSyncMock.mockImplementation((path: string) => {
+      assert.equal(path, "/isolated/.env");
+      if (config === "missing") throw Object.assign(new Error("not found"), { code: "ENOENT" });
+      return { isFile: () => true, size: 300 };
+    });
+    readFileSyncMock.mockImplementation((path: string) => {
+      assert.equal(path, "/isolated/.env");
+      if (config === "invalid") return "http_proxy=not-a-url\nhttps_proxy=file:///tmp/socket";
+      return [
+        'export http_proxy="http://127.0.0.1:6153"',
+        "https_proxy=http://127.0.0.1:6153",
+        "all_proxy=socks5://127.0.0.1:6153",
+        "no_proxy=192.0.2.10,127.0.0.1,localhost",
+        "T3_PROXY_TEST_IGNORED=ignored",
+      ].join("\n");
+    });
+    return Effect.gen(function* () {
+      yield* DesktopPreReadyPlatform.make;
+      const env = yield* HostProcess.Environment;
+      if (config === "valid") {
+        assert.equal(env.HTTP_PROXY, "http://127.0.0.1:6153");
+        assert.equal(env.ALL_PROXY, "socks5://127.0.0.1:6153");
+        assert.equal(env.NODE_USE_ENV_PROXY, "1");
+        assert.isUndefined(env.T3_PROXY_TEST_IGNORED);
+        assert.includeDeepMembers(appendSwitchMock.mock.calls, [
+          [
+            "proxy-server",
+            "http=http://127.0.0.1:6153;https=http://127.0.0.1:6153;socks=socks5://127.0.0.1:6153",
+          ],
+          ["proxy-bypass-list", "192.0.2.10;127.0.0.1;localhost"],
+        ]);
+      } else {
+        assert.isUndefined(env.NODE_USE_ENV_PROXY);
+        assert.deepEqual(appendSwitchMock.mock.calls, []);
+      }
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.ensuring(
+        Effect.sync(() => {
+          vi.unstubAllEnvs();
+          vi.unstubAllGlobals();
+        }),
+      ),
+    );
   });
 
   it.effect("persists Linux scaling synchronously across relaunches and settings rewrites", () => {
