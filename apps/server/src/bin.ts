@@ -51,6 +51,8 @@ if (
     process.env.DISABLE_TELEMETRY = "1";
     process.env.DISABLE_ERROR_REPORTING = "1";
     process.env.CLERK_TELEMETRY_DISABLED = "1";
+    process.env.DO_NOT_TRACK = "1";
+    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   }
 
   // The launcher owns shutdown until its child exits, so it bypasses the Effect CLI runtime.

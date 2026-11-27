@@ -38,7 +38,13 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
 ): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const inherited = baseEnv ?? process.env;
   const resolvedBaseEnv = localTelemetryDisabled()
-    ? { ...inherited, DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" }
+    ? {
+        ...inherited,
+        DISABLE_TELEMETRY: "1",
+        DISABLE_ERROR_REPORTING: "1",
+        DO_NOT_TRACK: "1",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      }
     : inherited;
   const homePath = config.homePath.trim();
   if (homePath.length === 0) return resolvedBaseEnv;

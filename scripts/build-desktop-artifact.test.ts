@@ -536,9 +536,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
         undefined,
       );
+      const localClean = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.12-local.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        false,
+        true,
+      );
 
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
+      assert.isNull(localClean.publish);
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
@@ -1929,6 +1943,31 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.keepStage, false);
       assert.equal(resolved.signed, false);
       assert.equal(resolved.verbose, false);
+      assert.equal(resolved.localCleanBuild, false);
+
+      const cleanResolved = yield* resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.some("release-test"),
+        skipBuild: Option.some(true),
+        keepStage: Option.some(false),
+        signed: Option.some(true),
+        verbose: Option.some(false),
+        mockUpdates: Option.some(false),
+        mockUpdateServerPort: Option.none(),
+        wslRuntime: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { T3CODE_LOCAL_CLEAN_BUILD: "1" },
+            }),
+          ),
+        ),
+      );
+      assert.equal(cleanResolved.localCleanBuild, true);
       assert.equal(resolved.mockUpdates, false);
     }),
   );

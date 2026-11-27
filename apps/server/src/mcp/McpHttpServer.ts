@@ -30,6 +30,7 @@ import {
   OrchestrationV2LinkedSender,
   ThreadId,
 } from "@t3tools/contracts";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
@@ -309,7 +310,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
-      agentFeedback: settings.agentFeedback.mode,
+      agentFeedback: localTelemetryDisabled() ? ("off" as const) : settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
     })),
     Effect.orElseSucceed(() => ({

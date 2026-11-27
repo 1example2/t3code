@@ -15,7 +15,9 @@ const { values } = NodeUtil.parseArgs({
 // Packaging passes --output and must not ship without the helper; dev builds only lose the option.
 const required = values.output !== undefined;
 
-if (hostPlatform !== "darwin") {
+if (process.env.T3CODE_LOCAL_TELEMETRY_DISABLED === "1" && !required) {
+  // Local clean builds omit the Apple Speech helper.
+} else if (hostPlatform !== "darwin") {
   if (required) throw new Error("The Apple Speech helper can only be built on macOS.");
 } else {
   const targets = { arm64: ["arm64"], x64: ["x86_64"], universal: ["arm64", "x86_64"] }[

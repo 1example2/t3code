@@ -3,6 +3,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import { beforeEach, vi } from "vite-plus/test";
 
 const {
@@ -128,8 +129,10 @@ describe("DesktopPreReadyPlatform", () => {
             "proxy-server",
             "http=http://127.0.0.1:6153;https=http://127.0.0.1:6153;socks=socks5://127.0.0.1:6153",
           ],
-          ["proxy-bypass-list", "192.0.2.10;127.0.0.1;localhost"],
+          ["proxy-bypass-list", "192.0.2.10;127.0.0.1;localhost;::1;[::1]"],
         ]);
+        assert.equal(env.CLERK_TELEMETRY_DISABLED, "1");
+        assert.equal(env.DO_NOT_TRACK, "1");
       } else {
         assert.isUndefined(env.NODE_USE_ENV_PROXY);
         assert.deepEqual(appendSwitchMock.mock.calls, []);
@@ -144,6 +147,68 @@ describe("DesktopPreReadyPlatform", () => {
       ),
     );
   });
+
+  it.effect(
+    "loads local proxy without telemetry flag, preserves existing env, maps http all_proxy, and warns on invalid entries",
+    () => {
+      vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", false);
+      vi.stubEnv("T3CODE_HOME", "/isolated");
+      for (const key of [
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "no_proxy",
+        "NODE_USE_ENV_PROXY",
+        "CLERK_TELEMETRY_DISABLED",
+        "DO_NOT_TRACK",
+      ]) {
+        vi.stubEnv(key, undefined);
+      }
+      vi.stubEnv("HTTP_PROXY", "http://127.0.0.1:9000");
+      vi.stubEnv("NO_PROXY", "internal.local");
+      const warnings: string[] = [];
+      statSyncMock.mockReturnValue({ isFile: () => true, size: 200 });
+      readFileSyncMock.mockReturnValue(
+        [
+          "http_proxy=http://127.0.0.1:6153",
+          "https_proxy=http://user:pass@127.0.0.1:6153",
+          "all_proxy=http://127.0.0.1:7890",
+        ].join("\n"),
+      );
+      return Effect.gen(function* () {
+        yield* DesktopPreReadyPlatform.make;
+        const env = yield* HostProcess.Environment;
+        assert.equal(env.HTTP_PROXY, "http://127.0.0.1:9000");
+        assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:7890");
+        assert.equal(env.ALL_PROXY, "http://127.0.0.1:7890");
+        assert.equal(env.NO_PROXY, "internal.local,127.0.0.1,localhost,::1,[::1]");
+        assert.equal(env.NODE_USE_ENV_PROXY, "1");
+        assert.isUndefined(env.CLERK_TELEMETRY_DISABLED);
+        assert.includeDeepMembers(appendSwitchMock.mock.calls, [
+          ["proxy-server", "https=http://127.0.0.1:7890"],
+          ["proxy-bypass-list", "internal.local;127.0.0.1;localhost;::1;[::1]"],
+        ]);
+        assert.deepEqual(warnings, ["Ignoring invalid https_proxy entry in /isolated/.env"]);
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(String(message));
+            }),
+          ]),
+        ),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.ensuring(
+          Effect.sync(() => {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+          }),
+        ),
+      );
+    },
+  );
 
   it.effect("persists Linux scaling synchronously across relaunches and settings rewrites", () => {
     vi.stubEnv("T3CODE_HOME", "/isolated");

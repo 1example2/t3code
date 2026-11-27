@@ -31,7 +31,16 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
   );
 }
 
-exposeClerkBridge({ passkeys: true });
+declare const __T3CODE_LOCAL_TELEMETRY_DISABLED__: boolean | undefined;
+
+if (
+  !(
+    typeof __T3CODE_LOCAL_TELEMETRY_DISABLED__ !== "undefined" &&
+    __T3CODE_LOCAL_TELEMETRY_DISABLED__
+  )
+) {
+  exposeClerkBridge({ passkeys: true });
+}
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.
 try {

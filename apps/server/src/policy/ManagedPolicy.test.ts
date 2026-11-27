@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -10,6 +11,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readManagedPolicy, WindowsRegistry } from "@t3tools/shared/managedPolicyFile";
 
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
@@ -491,4 +493,38 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         }
       }),
   );
+
+  it.effect("enforces the built-in local clean policy when no machine policy exists", () => {
+    vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+    return Effect.gen(function* () {
+      const found = yield* readManagedPolicy("darwin").pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.makeNoop({ exists: () => Effect.succeed(false) }),
+        ),
+        Effect.provideService(
+          WindowsRegistry,
+          WindowsRegistry.of({ readMachineKey: () => Effect.undefined }),
+        ),
+      );
+      assert.isDefined(found);
+      const policy = yield* ManagedPolicy.fromDocument(found.source, found.document);
+      assert.deepEqual(policy.summary, {
+        organization: "Local Clean Build",
+        lockedSettings: ["enableProviderUpdateChecks", "agentFeedback.mode"],
+        limits: {
+          connect: false,
+          telemetry: false,
+          updates: { mode: "off" },
+        },
+      });
+      const locked = policy.settings.applyLocks({
+        ...DEFAULT_SERVER_SETTINGS,
+        enableProviderUpdateChecks: true,
+        agentFeedback: { mode: "auto" },
+      });
+      assert.equal(locked.enableProviderUpdateChecks, false);
+      assert.equal(locked.agentFeedback.mode, "off");
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())));
+  });
 });

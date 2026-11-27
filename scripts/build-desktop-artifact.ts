@@ -960,6 +960,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly localCleanBuild: boolean;
 }
 
 interface StagePackageJson {
@@ -1694,6 +1695,10 @@ const BuildEnvConfig = Config.all({
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
   wslRuntime: Config.String("T3CODE_DESKTOP_WSL_RUNTIME").pipe(Config.option),
+  localCleanBuild: Config.Boolean("T3CODE_LOCAL_CLEAN_BUILD").pipe(
+    Config.orElse(() => Config.Boolean("T3CODE_LOCAL_TELEMETRY_DISABLED")),
+    Config.withDefault(false),
+  ),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1800,6 +1805,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    localCleanBuild: env.localCleanBuild,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -2856,6 +2862,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   includeAppleSpeech = true,
+  disableUpdates = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2905,7 +2912,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (!disableUpdates && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -3802,8 +3809,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
-  const localTelemetryDisabled =
-    options.platform === "mac" && !options.signed && !options.skipBuild;
+  const localTelemetryDisabled = options.localCleanBuild;
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
     yield* buildDesktopBundlesUnlocked(
@@ -4050,6 +4056,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       !localTelemetryDisabled,
+      localTelemetryDisabled,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4087,8 +4094,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   );
   if (localTelemetryDisabled) {
     yield* disableStagedCursorSdkTelemetry(path.join(stageAppDir, "node_modules/@cursor/sdk"));
+  } else {
+    yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   }
-  yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
 
   if (options.platform === "win" && windowsServerAsarPath) {

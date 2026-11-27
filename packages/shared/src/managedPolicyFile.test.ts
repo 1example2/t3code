@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -350,5 +351,36 @@ describe("readManagedPolicy", () => {
         const parent = yield* registry.readMachineKey("SOFTWARE\\Microsoft\\Windows NT");
         assert.isTrue(parent?.subkeys.includes("CurrentVersion"));
       }).pipe(Effect.provide(layerWindowsRegistry(() => import("ffi-rs")))),
+  );
+
+  it.effect(
+    "falls back to the built-in clean policy when local telemetry is disabled and no machine policy exists",
+    () => {
+      vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+      return Effect.gen(function* () {
+        const fallback = yield* readManagedPolicy("darwin").pipe(
+          Effect.provide(machine({}, {}, {})),
+        );
+        assert.equal(fallback?.source, "built-in:local-clean-build");
+        assert.deepStrictEqual(fallback?.document, {
+          schemaVersion: 1,
+          organization: "Local Clean Build",
+          limits: {
+            telemetry: false,
+            connect: false,
+            updates: { mode: "off" },
+          },
+          settings: {
+            enableProviderUpdateChecks: { value: false, locked: true },
+            "agentFeedback.mode": { value: "off", locked: true },
+          },
+        });
+
+        const explicit = yield* readManagedPolicy("darwin").pipe(
+          Effect.provide(machine({ [managedPolicyPath("darwin")]: policy }, {}, {})),
+        );
+        assert.equal(explicit?.source, managedPolicyPath("darwin"));
+      }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())));
+    },
   );
 });
