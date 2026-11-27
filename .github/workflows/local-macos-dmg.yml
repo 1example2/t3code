@@ -52,6 +52,7 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           T3CODE_DESKTOP_SIGNED: "false"
           T3CODE_DESKTOP_SKIP_BUILD: "false"
+          T3CODE_LOCAL_CLEAN_BUILD: "1"
         run: |
           set -euo pipefail
           version=$(node -p "require('./apps/server/package.json').version")
