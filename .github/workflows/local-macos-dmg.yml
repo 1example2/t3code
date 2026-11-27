@@ -27,14 +27,19 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ format('refs/heads/{0}', inputs.branch) }}
-          persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
+        shell: bash
+        env:
+          SOURCE_BRANCH: ${{ inputs.branch }}
+        run: |
+          # This public fork needs no credentials. Checkout's auth cleanup walks
+          # reference gitlinks under .repos even with submodules disabled.
+          ref="refs/heads/$SOURCE_BRANCH"
+          git check-ref-format "$ref"
+          git init
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$ref"
+          git switch --detach --no-recurse-submodules FETCH_HEAD
 
       - name: Set up dependencies
         uses: ./.github/actions/setup-ci-deps
