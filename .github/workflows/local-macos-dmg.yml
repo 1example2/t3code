@@ -25,11 +25,16 @@ jobs:
             runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    outputs:
+      source-arm64: ${{ steps.source.outputs.arm64 }}
+      source-x64: ${{ steps.source.outputs.x64 }}
     steps:
       - name: Check out source
+        id: source
         shell: bash
         env:
           SOURCE_BRANCH: ${{ inputs.branch }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           # This public fork needs no credentials. Checkout's auth cleanup walks
           # reference gitlinks under .repos even with submodules disabled.
@@ -40,6 +45,8 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$ref"
           git switch --detach --no-recurse-submodules FETCH_HEAD
+          source_sha=$(git rev-parse HEAD)
+          printf '%s=%s\n' "$TARGET_ARCH" "$source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -67,3 +74,31 @@ jobs:
           path: release/*.dmg
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download DMGs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: t3code-macos-*-dmg
+          merge-multiple: true
+          path: release
+
+      - name: Publish DMGs to Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_ARM64: ${{ needs.build.outputs.source-arm64 }}
+          SOURCE_X64: ${{ needs.build.outputs.source-x64 }}
+        run: |
+          if [[ -z "$SOURCE_ARM64" || "$SOURCE_ARM64" != "$SOURCE_X64" ]]; then
+            echo 'The arm64 and x64 builds must use the same source commit.' >&2
+            exit 1
+          fi
+          gh release create "macos-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
+            release/*-arm64.dmg release/*-x64.dmg --target "$SOURCE_ARM64" --notes "" --latest
