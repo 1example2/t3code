@@ -16,6 +16,21 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "./HostProcess.ts";
+import { localTelemetryDisabled } from "./telemetryId.ts";
+
+const LOCAL_CLEAN_MANAGED_POLICY: ManagedPolicyDocument = {
+  schemaVersion: 1,
+  organization: "Local Clean Build",
+  limits: {
+    telemetry: false,
+    connect: false,
+    updates: { mode: "off" },
+  },
+  settings: {
+    enableProviderUpdateChecks: { value: false, locked: true },
+    "agentFeedback.mode": { value: "off", locked: true },
+  },
+};
 
 export class ManagedPolicyFileError extends Schema.TaggedError<ManagedPolicyFileError>()(
   "ManagedPolicyFileError",
@@ -600,5 +615,12 @@ export const readManagedPolicy = Effect.fn("readManagedPolicy")(function* (
       reason: `a policy file at ${filePath} also exists; deploy the policy one way`,
     });
   }
-  return platformPolicy ?? (file === undefined ? undefined : { source: filePath, document: file });
+  return (
+    platformPolicy ??
+    (file === undefined
+      ? localTelemetryDisabled()
+        ? { source: "built-in:local-clean-build", document: LOCAL_CLEAN_MANAGED_POLICY }
+        : undefined
+      : { source: filePath, document: file })
+  );
 });

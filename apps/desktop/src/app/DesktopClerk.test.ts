@@ -308,6 +308,28 @@ describe("DesktopClerk", () => {
         assert.equal(storageMock.mock.calls.length, 0);
       }),
   );
+
+  it.effect("skips initializing Clerk bridge when local telemetry is disabled", () => {
+    vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+    const events: string[] = [];
+    return Effect.scoped(
+      Layer.build(layerDesktopClerk(false, events, "darwin", DesktopPreReadyFileSystem.layer)),
+    ).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          assert.deepEqual(events, [
+            "setPath:userData:/tmp/app-data/t3code-v2",
+            "requestSingleInstanceLock",
+            "on:second-instance",
+            "on:open-url",
+          ]);
+          assert.equal(createClerkBridgeMock.mock.calls.length, 0);
+          assert.equal(storageMock.mock.calls.length, 0);
+        }),
+      ),
+      Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())),
+    );
+  });
 });
 
 it.effect(

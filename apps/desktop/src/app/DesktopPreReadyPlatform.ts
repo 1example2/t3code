@@ -40,7 +40,17 @@ function readCommandLineSwitchValue(
   return value.length > 0 ? value : null;
 }
 
-function installLocalProxy(homeDirectory: string): void {
+function hasNonEmptyEnv(key: string): boolean {
+  return Boolean(process.env[key]?.trim() || process.env[key.toUpperCase()]?.trim());
+}
+
+function installLocalTelemetryEnv(): void {
+  process.env.CLERK_TELEMETRY_DISABLED = "1";
+  process.env.DO_NOT_TRACK = "1";
+}
+
+function installLocalProxy(homeDirectory: string): ReadonlyArray<string> {
+  const warnings: string[] = [];
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: NodePath.join,
@@ -50,20 +60,18 @@ function installLocalProxy(homeDirectory: string): void {
   let entries: NodeJS.ProcessEnv;
   try {
     const file = NodeFS.statSync(path);
-    if (!file.isFile() || file.size > 64 * 1024) return;
+    if (!file?.isFile() || file.size > 64 * 1024) return warnings;
     entries = NodeUtil.parseEnv(NodeFS.readFileSync(path, "utf8"));
   } catch {
-    return;
+    return warnings;
   }
 
-  const rules = [];
-  for (const [key, scheme] of [
-    ["http_proxy", "http"],
-    ["https_proxy", "https"],
-    ["all_proxy", "socks"],
-  ] as const) {
-    const value = entries[key] ?? entries[key.toUpperCase()];
-    const proxy = value && URL.parse(value);
+  const rules = new Map<string, string>();
+  for (const key of ["http_proxy", "https_proxy", "all_proxy"] as const) {
+    if (hasNonEmptyEnv(key)) continue;
+    const value = (entries[key] ?? entries[key.toUpperCase()])?.trim();
+    if (!value) continue;
+    const proxy = URL.parse(value);
     if (
       !proxy ||
       !["http:", "https:", ...(key === "all_proxy" ? ["socks4:", "socks5:"] : [])].includes(
@@ -75,30 +83,58 @@ function installLocalProxy(homeDirectory: string): void {
       proxy.search ||
       proxy.hash ||
       (proxy.pathname !== "" && proxy.pathname !== "/")
-    )
+    ) {
+      warnings.push(`Ignoring invalid ${key} entry in ${path}`);
       continue;
+    }
     const address = `${proxy.protocol}//${proxy.host}`;
     process.env[key] = address;
     process.env[key.toUpperCase()] = address;
-    rules.push(`${scheme}=${address}`);
+    if (key === "http_proxy") {
+      rules.set("http", address);
+    } else if (key === "https_proxy") {
+      rules.set("https", address);
+    } else if (proxy.protocol === "socks4:" || proxy.protocol === "socks5:") {
+      rules.set("socks", address);
+    } else {
+      for (const [fallbackKey, scheme] of [
+        ["http_proxy", "http"],
+        ["https_proxy", "https"],
+      ] as const) {
+        if (!hasNonEmptyEnv(fallbackKey)) {
+          process.env[fallbackKey] = address;
+          process.env[fallbackKey.toUpperCase()] = address;
+          rules.set(scheme, address);
+        }
+      }
+    }
   }
-  if (rules.length === 0) return;
+  if (rules.size === 0) return warnings;
 
-  const bypass = new Set([
-    ...(entries.no_proxy ?? entries.NO_PROXY ?? "")
+  const parseNoProxy = (raw: string | undefined) =>
+    (raw ?? "")
       .split(",")
       .map((host) => host.trim())
-      .filter((host) => /^[a-z0-9.*:[\]/_-]+$/i.test(host)),
+      .filter((host) => /^[a-z0-9.*:[\]/_-]+$/i.test(host));
+  const bypass = new Set([
+    ...parseNoProxy(process.env.no_proxy ?? process.env.NO_PROXY),
+    ...parseNoProxy(entries.no_proxy ?? entries.NO_PROXY),
     "127.0.0.1",
     "localhost",
+    "::1",
+    "[::1]",
   ]);
   process.env.no_proxy = process.env.NO_PROXY = [...bypass].join(",");
   process.env.NODE_USE_ENV_PROXY = "1";
   const commandLine = Electron.app.commandLine;
   if (!commandLine.hasSwitch("proxy-server"))
-    commandLine.appendSwitch("proxy-server", rules.join(";"));
+    commandLine.appendSwitch(
+      "proxy-server",
+      [...rules].map(([scheme, address]) => `${scheme}=${address}`).join(";"),
+    );
   if (!commandLine.hasSwitch("proxy-bypass-list"))
     commandLine.appendSwitch("proxy-bypass-list", [...bypass].join(";"));
+  return warnings;
 }
 
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
@@ -132,10 +168,12 @@ export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const linuxDesktopEntryConfig = yield* LinuxDesktopEntryConfig;
-  return yield* Effect.sync((): DesktopPreReadyElectronOptions["Service"] => {
-    if (platform === "darwin" && Electron.app.isPackaged && localTelemetryDisabled()) {
-      installLocalProxy(homeDirectory);
+  const { options, proxyWarnings } = yield* Effect.sync(() => {
+    if (localTelemetryDisabled()) {
+      installLocalTelemetryEnv();
     }
+    const proxyWarnings =
+      platform === "darwin" && Electron.app.isPackaged ? installLocalProxy(homeDirectory) : [];
     const linuxPasswordStoreCommandLine =
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
@@ -250,8 +288,18 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    return { linux, linuxPasswordStoreCommandLine };
+    return {
+      options: {
+        linux,
+        linuxPasswordStoreCommandLine,
+      } satisfies DesktopPreReadyElectronOptions["Service"],
+      proxyWarnings,
+    };
   });
+  for (const warning of proxyWarnings) {
+    yield* Effect.logWarning(warning);
+  }
+  return options;
 }).pipe(Effect.withSpan("desktop.electron.configureBeforeReady"));
 
 // Complete scheme privileges and switches before later layers can observe app readiness.
