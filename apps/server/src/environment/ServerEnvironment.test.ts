@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -420,5 +421,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       // Both probes wait on the one stalled read instead of each starting another.
       expect(stalledReads).toBe(1);
     }),
+  );
+
+  it.effect(
+    "disables telemetry, feedback, and npm release lookup capabilities in clean builds",
+    () => {
+      vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-server-environment-clean-test-",
+        });
+        const descriptor = yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
+
+        expect(descriptor.capabilities.otlpEndpointCheck).toBe(false);
+        expect(descriptor.capabilities.agentFeedback).toBe(false);
+        expect(descriptor.capabilities.npmReleaseLookup).toBe(false);
+      }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())));
+    },
   );
 });

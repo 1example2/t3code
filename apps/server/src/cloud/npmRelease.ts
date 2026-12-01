@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
 import { resolveCommandPath } from "@t3tools/shared/shell";
+import { localTelemetryDisabled } from "@t3tools/shared/telemetryId";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -117,6 +118,11 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
+      if (localTelemetryDisabled()) {
+        return yield* new ServerNpmReleaseError({
+          reason: "Release lookups are disabled in this build.",
+        });
+      }
       const { spec } = yield* decodeInput(input).pipe(
         Effect.mapError(
           () => new ServerNpmReleaseError({ reason: "Invalid release version or track." }),

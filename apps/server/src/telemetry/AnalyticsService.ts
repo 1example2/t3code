@@ -153,10 +153,12 @@ export const make = Effect.gen(function* () {
   if (localTelemetryDisabled()) {
     return AnalyticsService.of({
       record: Effect.fnUntraced(function* () {
-        return false;
+        return yield* Effect.succeed(false);
       }),
       flush: Effect.void,
-      recordOwners: Effect.fnUntraced(function* () {}),
+      recordOwners: Effect.fnUntraced(function* () {
+        yield* Effect.void;
+      }),
     });
   }
   const telemetryConfig = yield* TelemetryEnvConfig;

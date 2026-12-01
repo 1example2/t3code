@@ -12,6 +12,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as NpmRelease from "./npmRelease.ts";
@@ -196,3 +197,20 @@ it.effect.each(["--registry=https://example.com", "../other", "other-package@lat
       expect(Result.isFailure(yield* service.get({ spec }).pipe(Effect.result))).toBe(true);
     }),
 );
+
+it.effect("refuses release lookups in a local clean build without spawning npm or HTTP", () => {
+  vi.stubGlobal("__T3CODE_LOCAL_TELEMETRY_DISABLED__", true);
+  return Effect.gen(function* () {
+    const service = yield* makeService(
+      () => Effect.die("clean builds must not spawn npm"),
+      HttpClient.make(() => Effect.die("clean builds must not query npm registry")),
+      false,
+    );
+    const found = yield* service.get({ spec: "latest" }).pipe(Effect.result);
+    expect(Result.isFailure(found)).toBe(true);
+    if (Result.isFailure(found)) {
+      expect(found.failure).toBeInstanceOf(ServerNpmReleaseError);
+      expect(found.failure.reason).toBe("Release lookups are disabled in this build.");
+    }
+  }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())));
+});

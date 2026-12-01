@@ -515,7 +515,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         limits: {
           connect: false,
           telemetry: false,
-          updates: { mode: "off" },
+          updates: { mode: "off", allowNightly: false },
         },
       });
       const locked = policy.settings.applyLocks({

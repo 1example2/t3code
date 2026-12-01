@@ -368,7 +368,7 @@ describe("readManagedPolicy", () => {
           limits: {
             telemetry: false,
             connect: false,
-            updates: { mode: "off" },
+            updates: { mode: "off", allowNightly: false },
           },
           settings: {
             enableProviderUpdateChecks: { value: false, locked: true },

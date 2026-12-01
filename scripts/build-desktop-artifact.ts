@@ -1452,7 +1452,7 @@ export function resolveMergedStageDependencies(input: {
   };
 }
 
-class CursorSdkTelemetryEntryChangedError extends Schema.TaggedError<CursorSdkTelemetryEntryChangedError>()(
+export class CursorSdkTelemetryEntryChangedError extends Schema.TaggedError<CursorSdkTelemetryEntryChangedError>()(
   "CursorSdkTelemetryEntryChangedError",
   { file: Schema.String },
 ) {
@@ -1461,29 +1461,29 @@ class CursorSdkTelemetryEntryChangedError extends Schema.TaggedError<CursorSdkTe
   }
 }
 
-const disableStagedCursorSdkTelemetry = Effect.fn("disableStagedCursorSdkTelemetry")(function* (
-  sdkDirectory: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  // Cursor 1.5.0 has no opt-out for TrackEvents. Disable its event entry before collection.
-  const entries = [
-    ["cjs", "const H=new Map;function W(t,r,e){"],
-    ["esm", "const H=new Map;function W(t,r,e){"],
-    ["bundled", "function VK0($,Z,J){"],
-  ] as const;
-  for (const [format, entry] of entries) {
-    const file = path.join(sdkDirectory, "dist", format, "index.js");
-    const source = yield* fs.readFileString(file);
-    if (source.split(entry).length !== 2) {
-      return yield* new CursorSdkTelemetryEntryChangedError({ file });
+export const disableStagedCursorSdkTelemetry = Effect.fn("disableStagedCursorSdkTelemetry")(
+  function* (sdkDirectory: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Cursor 1.5.2 has no opt-out for TrackEvents. Disable its event entry before collection.
+    const entries = [
+      ["cjs", "const Z=new Map;function tt(t,r,e){"],
+      ["esm", "const Z=new Map;function tt(t,r,e){"],
+      ["bundled", "function D1e(e,t,r){"],
+    ] as const;
+    for (const [format, entry] of entries) {
+      const file = path.join(sdkDirectory, "dist", format, "index.js");
+      const source = yield* fs.readFileString(file);
+      if (source.split(entry).length !== 2) {
+        return yield* new CursorSdkTelemetryEntryChangedError({ file });
+      }
+      yield* fs.writeFileString(
+        file,
+        source.replace(entry, () => `${entry}return;`),
+      );
     }
-    yield* fs.writeFileString(
-      file,
-      source.replace(entry, () => `${entry}return;`),
-    );
-  }
-});
+  },
+);
 
 /** Cursor's helper lookup falls through the archive to this real resources tree. */
 export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformPackages")(

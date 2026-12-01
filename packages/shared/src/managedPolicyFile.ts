@@ -24,7 +24,7 @@ const LOCAL_CLEAN_MANAGED_POLICY: ManagedPolicyDocument = {
   limits: {
     telemetry: false,
     connect: false,
-    updates: { mode: "off" },
+    updates: { mode: "off", allowNightly: false },
   },
   settings: {
     enableProviderUpdateChecks: { value: false, locked: true },

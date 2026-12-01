@@ -24,7 +24,9 @@ import { fromYaml } from "@t3tools/shared/schemaYaml";
 import {
   buildDesktopBundles,
   copyDesktopBuildArtifacts,
+  CursorSdkTelemetryEntryChangedError,
   DesktopBuildManifestRestoreError,
+  disableStagedCursorSdkTelemetry,
   BundleNotSelfContainedError,
   BuildCommandFailedError,
   parseWslRuntimeArchiveMembers,
@@ -2077,5 +2079,47 @@ it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing di
     yield* copyDesktopBuildArtifacts(stage, output, true);
     assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "New.plist");
     assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "rebuilt-app");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("disables TrackEvents in the installed Cursor SDK and fails fast on drift", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const installedSdkDir = path.join(repoRoot, "apps/server/node_modules/@cursor/sdk");
+    const stageSdkDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-sdk-stage-" });
+    for (const format of ["cjs", "esm", "bundled"] as const) {
+      const targetDir = path.join(stageSdkDir, "dist", format);
+      yield* fs.makeDirectory(targetDir, { recursive: true });
+      yield* fs.copyFile(
+        path.join(installedSdkDir, "dist", format, "index.js"),
+        path.join(targetDir, "index.js"),
+      );
+    }
+
+    yield* disableStagedCursorSdkTelemetry(stageSdkDir);
+    assert.include(
+      yield* fs.readFileString(path.join(stageSdkDir, "dist/cjs/index.js")),
+      "const Z=new Map;function tt(t,r,e){return;",
+    );
+    assert.include(
+      yield* fs.readFileString(path.join(stageSdkDir, "dist/esm/index.js")),
+      "const Z=new Map;function tt(t,r,e){return;",
+    );
+    assert.include(
+      yield* fs.readFileString(path.join(stageSdkDir, "dist/bundled/index.js")),
+      "function D1e(e,t,r){return;",
+    );
+
+    const driftedDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-sdk-drift-" });
+    yield* fs.makeDirectory(path.join(driftedDir, "dist/cjs"), { recursive: true });
+    yield* fs.writeFileString(path.join(driftedDir, "dist/cjs/index.js"), "function nope(){}");
+    const exit = yield* Effect.exit(disableStagedCursorSdkTelemetry(driftedDir));
+    assert.isTrue(Exit.isFailure(exit));
+    if (Exit.isFailure(exit)) {
+      const error = exit.cause.reasons.find((reason) => reason._tag === "Fail")?.error;
+      assert.instanceOf(error, CursorSdkTelemetryEntryChangedError);
+    }
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
