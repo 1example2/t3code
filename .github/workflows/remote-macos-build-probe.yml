@@ -1,0 +1,64 @@
+name: Remote macOS build probe
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 18 7 12 *'
+
+permissions:
+  contents: read
+
+jobs:
+  retry-arm64:
+    if: github.event_name == 'schedule' && github.repository == '1example2/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Retry arm64 once if no runner was allocated
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(date -u +%F) == 2026-12-07 ]] || exit 0
+          run=$(gh api 'repos/{owner}/{repo}/actions/runs/47806809744')
+          jq -e '.status == "completed" and .run_attempt == 1' <<< "$run" >/dev/null || exit 0
+          job=$(gh api 'repos/{owner}/{repo}/actions/jobs/146586747412')
+          jq -e '.run_id == 47806809744 and .conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0' <<< "$job" >/dev/null || exit 0
+          gh api --method POST 'repos/{owner}/{repo}/actions/jobs/146586747412/rerun'
+          echo 'Requested a retry of the arm64 job and its dependent publish job.'
+
+  linux-probe:
+    if: github.event_name == 'workflow_dispatch' && github.repository == '1example2/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Cross-compile the resource monitor C component with Zig
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --max-time 90 https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz -o zig.tar.xz
+          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz' | sha256sum -c -
+          tar -xf zig.tar.xz
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/1example2/t3code/3eb1e48d875882164c5c3508f9bf217381c8c271/native/resource-monitor/src/process_identities.c -o process_identities.c
+          printf 'int main(void) { return 0; }\n' > probe.c
+          ./zig-x86_64-linux-0.14.1/zig cc -target aarch64-macos.13.5 probe.c process_identities.c -o probe-arm64
+          file probe-arm64 | tee format.txt
+          grep -q 'Mach-O 64-bit executable arm64' format.txt
+
+      - name: Apply and inspect an ad hoc macOS signature on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 --max-time 90 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$archive.tar.gz" -o "$archive.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $archive.tar.gz" | sha256sum -c -
+          tar -xf "$archive.tar.gz"
+          before=$(sha256sum probe-arm64)
+          "./$archive/rcodesign" sign --binary-identifier org.t3code.linux-probe probe-arm64
+          test "$(sha256sum probe-arm64)" != "$before"
+          "./$archive/rcodesign" print-signature-info probe-arm64 > signature.txt
+          grep -F 'org.t3code.linux-probe' signature.txt
