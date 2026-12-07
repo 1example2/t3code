@@ -17,7 +17,7 @@ jobs:
   build:
     if: github.repository == '1example2/t3code'
     name: Build Apple silicon (arm64)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       TARGET_ARCH: arm64
@@ -73,8 +73,8 @@ jobs:
           compression-level: 0
 
   build-intel:
+    if: github.repository == '1example2/t3code'
     name: Build Intel (x64)
-    needs: build
     runs-on: macos-26-intel
     timeout-minutes: 120
     env:
@@ -85,15 +85,23 @@ jobs:
 
   publish:
     needs: [build, build-intel]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build-intel.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download DMGs
+      - name: Download Apple silicon DMG
+        if: needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: t3code-macos-*-dmg
-          merge-multiple: true
+          name: t3code-macos-arm64-dmg
+          path: release
+
+      - name: Download Intel DMG
+        if: needs.build-intel.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: t3code-macos-x64-dmg
           path: release
 
       - name: Publish DMGs to Releases
@@ -101,12 +109,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SOURCE_ARM64: ${{ needs.build.outputs.source }}
-          SOURCE_X64: ${{ needs.build-intel.outputs.source }}
+          SOURCE_ARM64: ${{ needs.build.result == 'success' && needs.build.outputs.source || '' }}
+          SOURCE_X64: ${{ needs.build-intel.result == 'success' && needs.build-intel.outputs.source || '' }}
         run: |
-          if [[ -z "$SOURCE_ARM64" || "$SOURCE_ARM64" != "$SOURCE_X64" ]]; then
-            echo 'The arm64 and x64 builds must use the same source commit.' >&2
+          set -euo pipefail
+          source_sha=${SOURCE_ARM64:-$SOURCE_X64}
+          if [[ -z "$source_sha" || ( -n "$SOURCE_X64" && "$source_sha" != "$SOURCE_X64" ) ]]; then
+            echo 'Successful builds must agree on a source commit.' >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          dmgs=(release/*.dmg)
+          if (( ${#dmgs[@]} == 0 )); then
+            echo 'No verified DMGs to publish.' >&2
             exit 1
           fi
           gh release create "macos-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
-            release/*-arm64.dmg release/*-x64.dmg --target "$SOURCE_ARM64" --notes "" --latest
+            "${dmgs[@]}" --target "$source_sha" --notes "" --latest
