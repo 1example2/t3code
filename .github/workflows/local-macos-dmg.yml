@@ -16,26 +16,19 @@ permissions:
 jobs:
   build:
     if: github.repository == '1example2/t3code'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-26
-          - arch: x64
-            runner: macos-26-intel
-    runs-on: ${{ matrix.runner }}
+    name: Build Apple silicon (arm64)
+    runs-on: macos-26
     timeout-minutes: 40
+    env:
+      TARGET_ARCH: arm64
     outputs:
-      source-arm64: ${{ steps.source.outputs.arm64 }}
-      source-x64: ${{ steps.source.outputs.x64 }}
-    steps:
+      source: ${{ steps.source.outputs.sha }}
+    steps: &build_steps
       - name: Check out source
         id: source
         shell: bash
         env:
           SOURCE_BRANCH: ${{ inputs.branch }}
-          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           # This public fork needs no credentials. Checkout's auth cleanup walks
           # reference gitlinks under .repos even with submodules disabled.
@@ -51,17 +44,16 @@ jobs:
           git fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$ref"
           git switch --detach --no-recurse-submodules FETCH_HEAD
           source_sha=$(git rev-parse HEAD)
-          printf '%s=%s\n' "$TARGET_ARCH" "$source_sha" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
 
-      - name: Build and verify ${{ matrix.arch }} DMG
+      - name: Build and verify ${{ env.TARGET_ARCH }} DMG
         shell: bash
         env:
-          TARGET_ARCH: ${{ matrix.arch }}
           T3CODE_DESKTOP_SIGNED: "false"
           T3CODE_DESKTOP_SKIP_BUILD: "false"
           T3CODE_LOCAL_CLEAN_BUILD: "1"
@@ -75,13 +67,24 @@ jobs:
       - name: Upload DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: t3code-macos-${{ matrix.arch }}-dmg
+          name: t3code-macos-${{ env.TARGET_ARCH }}-dmg
           path: release/*.dmg
           if-no-files-found: error
           compression-level: 0
 
-  publish:
+  build-intel:
+    name: Build Intel (x64)
     needs: build
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    env:
+      TARGET_ARCH: x64
+    outputs:
+      source: ${{ steps.source.outputs.sha }}
+    steps: *build_steps
+
+  publish:
+    needs: [build, build-intel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -98,8 +101,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SOURCE_ARM64: ${{ needs.build.outputs.source-arm64 }}
-          SOURCE_X64: ${{ needs.build.outputs.source-x64 }}
+          SOURCE_ARM64: ${{ needs.build.outputs.source }}
+          SOURCE_X64: ${{ needs.build-intel.outputs.source }}
         run: |
           if [[ -z "$SOURCE_ARM64" || "$SOURCE_ARM64" != "$SOURCE_X64" ]]; then
             echo 'The arm64 and x64 builds must use the same source commit.' >&2
