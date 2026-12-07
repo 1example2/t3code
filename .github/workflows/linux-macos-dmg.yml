@@ -1,0 +1,183 @@
+name: Linux-built macOS DMG (experimental)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: 3eb1e48d875882164c5c3508f9bf217381c8c271
+
+jobs:
+  build:
+    if: github.repository == '1example2/t3code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git fetch --depth=1 --no-tags --no-recurse-submodules origin "$SOURCE_SHA"
+          git switch --detach --no-recurse-submodules FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+      - name: Set up dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Cross-compile the complete resource monitor for Apple silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/cross-tools"
+          mkdir -p "$tools"
+          cd "$tools"
+          fetch() { curl -fLSs --retry 2 --max-time 180 "$1" -o "$2"; }
+          fetch https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz zig.tar.xz
+          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz' | sha256sum -c -
+          tar -xf zig.tar.xz
+          fetch https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz cargo-zigbuild.tar.xz
+          echo '32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c  cargo-zigbuild.tar.xz' | sha256sum -c -
+          mkdir zigbuild
+          tar -xf cargo-zigbuild.tar.xz -C zigbuild
+          zigbuild=$(find "$tools/zigbuild" -name cargo-zigbuild -type f -print -quit)
+          test -x "$zigbuild"
+          fetch https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX11.3.sdk.tar.xz sdk.tar.xz
+          tar -xf sdk.tar.xz
+          export SDKROOT="$tools/MacOSX11.3.sdk"
+          test -d "$SDKROOT/usr/lib"
+          export PATH="$tools/zig-x86_64-linux-0.14.1:$(dirname "$zigbuild"):$PATH"
+          cd "$GITHUB_WORKSPACE"
+          rustup target add aarch64-apple-darwin
+          MACOSX_DEPLOYMENT_TARGET=13.5 cargo zigbuild --locked --release \
+            --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+          file native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor | grep -E 'Mach-O.*arm64'
+
+      - name: Assemble the clean-build Mac app
+        shell: bash
+        env:
+          T3CODE_LOCAL_CLEAN_BUILD: '1'
+          T3CODE_DESKTOP_SIGNED: 'false'
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: 'true'
+        run: |
+          set -euo pipefail
+          # Adapt only this checkout: package a .app without invoking macOS icon tools or native rebuilds.
+          python3 <<'PY'
+          from pathlib import Path
+
+          path = Path('scripts/build-desktop-artifact.ts')
+          script = path.read_text()
+          replacements = {
+              '    yield* stageMacIcons(stageResourcesDir, iconAssets.macIconPng, verbose);\n': '',
+              '      icon: "icon.icns",\n': '      identity: null,\n',
+              '    appId: DESKTOP_APP_ID,\n    productName: resolveDesktopProductName(version),': (
+                  '    appId: "org.1example2.linux-desktop-probe",\n'
+                  '    productName: "Linux Desktop Probe",\n'
+                  '    ...(platform === "mac" ? { npmRebuild: false } : {}),'
+              ),
+          }
+          for old, new in replacements.items():
+              if script.count(old) != 1:
+                  raise SystemExit(f'Build script changed: {old!r}')
+              script = script.replace(old, new)
+          path.write_text(script)
+          PY
+          version=$(node -p "require('./apps/server/package.json').version")
+          T3CODE_DESKTOP_VERSION="${version}-linuxprobe.${GITHUB_RUN_NUMBER}" \
+            node scripts/build-desktop-artifact.ts --platform mac --target dir --arch arm64 \
+              --output-dir "$RUNNER_TEMP/mac-app"
+
+      - name: Sign the app with an ad hoc signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          curl -fLSs --retry 2 --max-time 180 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$archive.tar.gz" -o "$archive.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $archive.tar.gz" | sha256sum -c -
+          tar -xf "$archive.tar.gz"
+          app=$(find mac-app -mindepth 2 -maxdepth 2 -type d -name '*.app' -print -quit)
+          test -n "$app"
+          test -s "$app/Contents/Resources/app.asar"
+          executable=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleExecutable"])' "$app/Contents/Info.plist")
+          file "$app/Contents/MacOS/$executable" | grep -E 'Mach-O.*arm64'
+          file "$app/Contents/Resources/resource-monitor/t3-resource-monitor" | grep -E 'Mach-O.*arm64'
+          "./$archive/rcodesign" sign "$app"
+          "./$archive/rcodesign" print-signature-info "$app/Contents/MacOS/$executable" > mac-signature.txt
+          test -s "$app/Contents/_CodeSignature/CodeResources"
+          printf 'APP_BUNDLE=%s\n' "$RUNNER_TEMP/$app" >> "$GITHUB_ENV"
+
+      - name: Create and read back the DMG on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLSs --retry 2 --max-time 180 https://deb.debian.org/debian/pool/non-free/h/hfsprogs/hfsprogs_540.1.linux3-5+b1_amd64.deb -o hfsprogs.deb
+          dpkg-deb -x hfsprogs.deb hfsprogs
+          git init dmg-tools
+          git -C dmg-tools fetch --depth=1 https://github.com/planetbeing/libdmg-hfsplus.git 7ac55ec64c96f7800d9818ce64c79670e7f02b67
+          git -C dmg-tools checkout --detach FETCH_HEAD
+          cmake -S dmg-tools -B dmg-tools/build -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE -DCMAKE_C_FLAGS=-Wno-error=implicit-function-declaration
+          cmake --build dmg-tools/build --target dmg-bin --parallel 2
+          dmg="$RUNNER_TEMP/dmg-tools/build/dmg/dmg"
+          mkfs=$(find hfsprogs -name mkfs.hfsplus -type f -print -quit)
+          if [[ -z "$mkfs" ]]; then
+            mkfs=$(find hfsprogs -name newfs_hfs -type f -print -quit)
+          fi
+          test -x "$mkfs"
+          mkdir mount-image release
+          truncate -s "$(( $(du -sb "$APP_BUNDLE" | cut -f1) + 134217728 ))" image.hfs
+          "$mkfs" -v 'Linux Desktop Probe' image.hfs
+          trap 'if mountpoint -q mount-image; then sudo umount mount-image; fi' EXIT
+          sudo mount -t hfsplus -o loop,rw image.hfs mount-image
+          sudo cp -a "$APP_BUNDLE" mount-image/
+          sudo ln -s /Applications mount-image/Applications
+          sudo umount mount-image
+          name="linux-desktop-probe-arm64-${SOURCE_SHA:0:12}.dmg"
+          "$dmg" build image.hfs "release/$name"
+          test -s "release/$name"
+          "$dmg" extract "release/$name" readback.hfs
+          sudo mount -t hfsplus -o loop,ro readback.hfs mount-image
+          test "$(readlink mount-image/Applications)" = /Applications
+          diff -qr --no-dereference "$APP_BUNDLE" "mount-image/$(basename "$APP_BUNDLE")"
+          sudo umount mount-image
+          (cd release && sha256sum "$name" > "$name.sha256")
+
+      - name: Upload verified files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-macos-arm64-dmg
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: linux-macos-arm64-dmg
+          path: release
+      - name: Publish experimental prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release
+          name="linux-desktop-probe-arm64-${SOURCE_SHA:0:12}.dmg"
+          sha256sum -c "$name.sha256"
+          gh release create "linux-macos-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
+            "$name" "$name.sha256" --target "$SOURCE_SHA" --prerelease --latest=false \
+            --title 'Linux-built macOS DMG (experimental, Apple silicon)' \
+            --notes "Unofficial build from $SOURCE_SHA. Built and checked on Linux only; mounting and launch on macOS have not been tested. Ad hoc signed, not notarized."
