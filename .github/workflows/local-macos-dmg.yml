@@ -1,10 +1,11 @@
 name: Build local macOS DMG
+run-name: Build macOS DMGs from ${{ inputs.branch }}
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Source branch to build
+        description: Source branch or full commit SHA to build
         required: true
         default: local/t3code-macos-clean
         type: string
@@ -38,8 +39,12 @@ jobs:
         run: |
           # This public fork needs no credentials. Checkout's auth cleanup walks
           # reference gitlinks under .repos even with submodules disabled.
-          ref="refs/heads/$SOURCE_BRANCH"
-          git check-ref-format "$ref"
+          if [[ "$SOURCE_BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
+            ref="$SOURCE_BRANCH"
+          else
+            ref="refs/heads/$SOURCE_BRANCH"
+            git check-ref-format "$ref"
+          fi
           git init
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
